@@ -17,8 +17,6 @@ from . import store
 
 log = logging.getLogger(__name__)
 
-VOICE = "AvaNeural"  # same voice the announcements app uses
-
 _wake = threading.Event()
 _started = False
 _start_lock = threading.Lock()
@@ -53,9 +51,10 @@ def chime():
 
 
 def speakers():
+    """The app setting's speakers, as native ids when the hub can say."""
     from bdh_sdk.plugins import as_list
     raw = app_setting(store.APP, "speakers", None)
-    return as_list(raw) if raw else []
+    return store.native(as_list(raw)) if raw else []
 
 
 def targets_for(t):
@@ -100,8 +99,9 @@ def _announce(text, targets):
     from bdh_sdk import speakers as sp
     try:
         snd = chime()
+        # No voice: the hub's house voice (Settings > Speech) speaks.
         sp.announce(text, targets, volume=volume(), chime=None if snd == alerts.SILENT else snd,
-                    voice=VOICE)
+                    voice=None)
     except Exception:
         log.exception("timers: speaker announcement failed")
 
