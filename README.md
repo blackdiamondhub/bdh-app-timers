@@ -10,7 +10,7 @@ kitchen timers and alarms.
 - Saved presets (e.g. "Egg timer") on the Timers page, as homepage quick actions, and in the
   tile's status rows.
 - When a timer runs out every screen shows a pop-up with the dial, plays the chime and says
-  "*name* has expired" (Home Assistant TTS). It plays once more ~10 s later, then stops on its
+  "The *name* timer has expired" (Home Assistant TTS). It plays once more ~10 s later, then stops on its
   own after 30 s. **Stop** in the pop-up (or on any screen) silences it everywhere.
 - Optionally also announces on Sonos/Alexa speakers.
 

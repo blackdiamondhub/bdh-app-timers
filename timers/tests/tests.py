@@ -131,13 +131,23 @@ class WorkerTests(Fresh, TestCase):
             worker.handle(store.tick(T0 + 71.5), now=T0 + 71.5)
         first, again = push.call_args_list[0].args[0], push.call_args_list[1].args[0]
         self.assertEqual((first.app, first.key, first.title), ("timers", f"timer:{t['id']}", "Pasta"))
-        self.assertEqual((first.sound, first.speak, first.resound), ("kalimba", "Pasta has expired", False))
+        self.assertEqual((first.sound, first.speak, first.resound), ("kalimba", "The Pasta timer has expired", False))
         self.assertEqual(first.embed_url, f"/timers/popup/{t['id']}/")
         self.assertTrue(again.resound)
         # The popup's countdown runs out when the ringing stops, repeat included.
         self.assertEqual((first.ttl, again.ttl), (store.RING_S, store.RING_S - 10))
         worker.handle(store.tick(T0 + 95))
         dismiss.assert_called_once_with("timers", f"timer:{t['id']}")
+
+    def test_message_wording(self, push, dismiss):
+        for name, said in [("voice test", "The voice test timer has expired"),
+                           ("Egg timer", "The Egg timer has expired"),
+                           ("Pasta TIMER", "The Pasta TIMER has expired"),
+                           ("Timer", "The Timer has expired"),
+                           ("the roast", "the roast timer has expired")]:
+            self.assertEqual(worker.message({"name": name}), said)
+        longest = worker.message({"name": "x" * store.MAX_NAME})
+        self.assertLessEqual(len(longest), min(alerts.MAX_SPEAK, 200))
 
     def test_bad_chime_falls_back(self, push, dismiss):
         with patch.dict(os.environ, {"BDH_TIMERS_CHIME": "nope"}):
@@ -154,7 +164,7 @@ class WorkerTests(Fresh, TestCase):
             worker.ring({"id": "abc", "name": "Eggs"})
             target, args = thread.call_args.kwargs["target"], thread.call_args.kwargs["args"]
             target(*args)
-        announce.assert_called_once_with("Eggs has expired", ["media_player.kitchen"], volume=40,
+        announce.assert_called_once_with("The Eggs timer has expired", ["media_player.kitchen"], volume=40,
                                          chime=None, voice=worker.VOICE)
 
     def test_timer_speakers_override_app_setting(self, push, dismiss):
@@ -228,7 +238,7 @@ class BrokerTests(TestCase):
                          (f"timer:{t['id']}", f"/timers/popup/{t['id']}/", "kalimba"))
         (spoken,) = self.broker.ops("speakers.announce")
         self.assertEqual((spoken["message"], spoken["speakers"], spoken["volume"]),
-                         ("Eggs has expired", ["media_player.kitchen"], 30))
+                         ("The Eggs timer has expired", ["media_player.kitchen"], 30))
 
     def test_speakers_refused_still_rings_screens(self):
         self.broker.grants = ["settings.get", "state.*", "alerts.*"]
