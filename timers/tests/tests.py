@@ -120,6 +120,14 @@ class StoreTests(Fresh, TestCase):
         p = store.add_preset("Eggs", 420, speakers=["media_player.deck"])
         self.assertEqual(store.start_preset(p["id"], now=T0)["speakers"], ["media_player.deck"])
 
+    def test_native_speaker_ids_are_kept(self):
+        spk = ["sonos:RINCON_804AF2ABD17D01400", "alexa:ha:media_player.echo", "media_player.deck",
+               "sonos:", "bad id", "sonos:RINCON_804AF2ABD17D01400"]
+        self.assertEqual(store.clean_speakers(spk),
+                         ["sonos:RINCON_804AF2ABD17D01400", "alexa:ha:media_player.echo", "media_player.deck"])
+        t = store.create("Tea", seconds=60, now=T0, speakers=["sonos:RINCON_A"])
+        self.assertEqual(t["speakers"], ["sonos:RINCON_A"])
+
 
 @patch("bdh_sdk.alerts.dismiss")
 @patch("bdh_sdk.alerts.push")
@@ -165,7 +173,7 @@ class WorkerTests(Fresh, TestCase):
             target, args = thread.call_args.kwargs["target"], thread.call_args.kwargs["args"]
             target(*args)
         announce.assert_called_once_with("The Eggs timer has expired", ["media_player.kitchen"], volume=40,
-                                         chime=None, voice=worker.VOICE)
+                                         chime=None, voice=None)
 
     def test_timer_speakers_override_app_setting(self, push, dismiss):
         self.speakers_patch.stop()
@@ -239,6 +247,58 @@ class BrokerTests(TestCase):
         (spoken,) = self.broker.ops("speakers.announce")
         self.assertEqual((spoken["message"], spoken["speakers"], spoken["volume"]),
                          ("The Eggs timer has expired", ["media_player.kitchen"], 30))
+
+    ROWS = [
+        {"id": "sonos:RINCON_K", "legacy_id": "media_player.kitchen", "name": "Kitchen", "kind": "sonos",
+         "caps": {"audio": True, "duck": True, "text": False, "volume": True}, "online": True},
+        {"id": "sonos:RINCON_D", "legacy_id": "media_player.deck", "name": "Deck", "kind": "sonos",
+         "caps": {"audio": True, "duck": True, "text": False, "volume": True}, "online": True},
+    ]
+
+    def saved(self):
+        self.broker.state[("timers", "timers")] = [
+            {"id": "t1", "name": "Eggs", "total": 60, "state": "run", "end": T0 + 60, "left": 60, "at": False,
+             "rang": None, "repeat": False, "speakers": ["media_player.kitchen", "sonos:RINCON_K", "media_player.gone"]},
+            {"id": "t2", "name": "Rice", "total": 60, "state": "run", "end": T0 + 60, "left": 60, "at": False,
+             "rang": None, "repeat": False, "speakers": None}]
+        self.broker.state[("timers", "presets")] = [
+            {"id": "p1", "name": "Tea", "seconds": 180, "speakers": ["media_player.deck"]}]
+
+    def test_saved_ha_speaker_ids_become_native_ids(self):
+        self.broker.speakers = self.ROWS
+        self.saved()
+        self.assertEqual([t["speakers"] for t in store.timers()],
+                         [["sonos:RINCON_K", "media_player.gone"], None])
+        self.assertEqual(store.presets()[0]["speakers"], ["sonos:RINCON_D"])
+        self.assertEqual(self.broker.state[("timers", "timers")][0]["speakers"], ["sonos:RINCON_K", "media_player.gone"])
+        self.assertEqual(self.broker.state[("timers", "presets")][0]["speakers"], ["sonos:RINCON_D"])
+        asked = len(self.broker.ops("speakers.devices"))
+        store.timers()
+        self.assertEqual(len(self.broker.ops("speakers.devices")), asked)  # converted once
+
+    def test_saved_speaker_ids_kept_when_the_hub_cannot_say(self):
+        from bdh_sdk.testing import FakeBroker
+
+        def down(payload):
+            raise FakeBroker.Error("forbidden", "no", 403)
+
+        self.broker.speakers = self.ROWS
+        self.broker.on("speakers.devices", down)
+        self.saved()
+        with self.assertLogs("timers.store", "WARNING"):
+            self.assertEqual(store.presets()[0]["speakers"], ["media_player.deck"])
+        self.assertEqual(self.broker.state[("timers", "presets")][0]["speakers"], ["media_player.deck"])
+        self.broker.on("speakers.devices", lambda p: self.ROWS)
+        with patch("timers.store.time.monotonic", return_value=10 ** 9):
+            self.assertEqual(store.presets()[0]["speakers"], ["sonos:RINCON_D"])
+
+    def test_app_setting_speakers_announced_by_native_id_in_house_voice(self):
+        self.broker.speakers = self.ROWS
+        store.create("Eggs", seconds=60, now=T0)
+        worker.handle(store.tick(T0 + 61))
+        self.flush()
+        (spoken,) = self.broker.ops("speakers.announce")
+        self.assertEqual((spoken["speakers"], spoken["voice"]), (["sonos:RINCON_K"], None))
 
     def test_speakers_refused_still_rings_screens(self):
         self.broker.grants = ["settings.get", "state.*", "alerts.*"]
@@ -344,6 +404,10 @@ class ViewTests(Fresh, TestCase):
         with patch("bdh_sdk.speakers.list_speakers", return_value=[("media_player.deck", "Deck (Sonos)")]):
             data = self.client.get(reverse("timers_speakers")).json()
         self.assertEqual(data, {"speakers": [["media_player.deck", "Deck (Sonos)"]], "default": []})
+        with patch("bdh_sdk.speakers.list_speakers", return_value=[("media_player.deck", "Deck (Sonos)")]), \
+                patch("bdh_sdk.speakers.canonical", return_value=["sonos:RINCON_D"]):
+            data = self.client.get(reverse("timers_speakers")).json()
+        self.assertEqual(data["speakers"], [["sonos:RINCON_D", "Deck (Sonos)"]])
         with patch("bdh_sdk.speakers.list_speakers", side_effect=RuntimeError("HA down")), \
                 self.assertLogs("timers.views", "ERROR"):
             self.assertEqual(self.client.get(reverse("timers_speakers")).json()["speakers"], [])

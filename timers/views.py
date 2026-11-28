@@ -52,10 +52,13 @@ def state(request):
 
 @require_GET
 def speaker_list(request):
-    """Speakers to offer in the new-timer sheet (asks Home Assistant)."""
+    """Speakers to offer in the new-timer sheet, by native id (asks the hub)."""
     try:
         from bdh_sdk.speakers import list_speakers
         found = [[sid, label] for sid, label in list_speakers()]
+        ids = store.native(sid for sid, _label in found)
+        if len(ids) == len(found):
+            found = [[sid, label] for sid, (_old, label) in zip(ids, found)]
     except Exception:
         log.exception("timers: could not list speakers")
         found = []

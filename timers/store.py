@@ -7,13 +7,22 @@ survive a restart. Times are epoch seconds.
 A timer is ``run`` (counting down to ``end``), ``pause`` (``left`` seconds
 remain), ``ring`` (just expired, alerting) or ``done`` (finished, waiting to be
 closed with the X).
+
+A timer's or preset's ``speakers`` are speaker ids: the hub's native ids
+(``sonos:RINCON_...``), or Home Assistant entity ids (``media_player.deck``)
+in older saves, which are switched to native ids the first time they are
+loaded (:func:`native`).
 """
 import datetime as dt
+import logging
+import re
 import threading
 import time
 import uuid
 
 from bdh_sdk.storage import app_state
+
+log = logging.getLogger(__name__)
 
 APP = "timers"
 MAX_TIMERS = 12
@@ -24,11 +33,17 @@ MAX_SPEAKERS = 16
 REPEAT_S = 10  # the alert plays once more this long after expiry
 RING_S = 30  # how long a timer rings before it settles to "done"
 
+CONVERT_RETRY_S = 60  # how soon to try converting saved speaker ids again after a failure
+
 RUN, PAUSE, RING, DONE = "run", "pause", "ring", "done"
+
+# "media_player.deck" (Home Assistant) or "sonos:RINCON_..." / "alexa:ha:media_player.echo" (native).
+_SPEAKER_ID = re.compile(r"^(media_player\.\S+|[a-z][a-z0-9_]*:\S+)$")
 
 _lock = threading.RLock()
 _timers = None  # list of dicts, in creation order
 _presets = None
+_converted = {"done": False, "at": None}
 
 
 def _state():
@@ -41,6 +56,60 @@ def _load():
         st = _state()
         _timers = [t for t in (st.get("timers") or []) if isinstance(t, dict) and t.get("id")]
         _presets = [p for p in (st.get("presets") or []) if isinstance(p, dict) and p.get("id")]
+    if not _converted["done"]:
+        _convert_saved()
+
+
+def native_map(ids):
+    """``{id: native id}`` for ``ids`` (ones the hub doesn't know map to themselves).
+
+    Raises when the hub can't be asked."""
+    from bdh_sdk import speakers as sp
+
+    ids = list(dict.fromkeys(ids))
+    out = sp.canonical(ids)
+    if len(out) != len(ids):  # two of them were the same speaker
+        out = [sp.canonical([i])[0] for i in ids]
+    return dict(zip(ids, out))
+
+
+def native(ids):
+    """``ids`` as the hub's native ids; unchanged when the hub can't say."""
+    ids = list(ids)
+    try:
+        mapping = native_map(ids)
+    except Exception as exc:
+        log.warning("timers: couldn't look up native speaker ids: %s", exc)
+        return list(dict.fromkeys(ids))
+    return list(dict.fromkeys(mapping.get(i, i) for i in ids))
+
+
+def _convert_saved():
+    """Switch saved timers' and presets' speaker ids to native ids, once.
+
+    When the hub can't be asked they are kept (they still play) and it is
+    tried again ``CONVERT_RETRY_S`` later."""
+    now = time.monotonic()
+    if _converted["at"] is not None and now - _converted["at"] < CONVERT_RETRY_S:
+        return
+    _converted["at"] = now
+    items = [x for x in _timers + _presets if x.get("speakers")]
+    if items:
+        try:
+            mapping = native_map(s for x in items for s in x["speakers"])
+        except Exception as exc:
+            log.warning("timers: couldn't convert saved speaker ids, keeping them: %s", exc)
+            return
+        changed = 0
+        for x in items:
+            new = list(dict.fromkeys(mapping.get(s, s) for s in x["speakers"]))
+            if new != x["speakers"]:
+                x["speakers"] = new
+                changed += 1
+        if changed:
+            _save()
+            log.info("timers: converted the speaker ids of %d timer(s)/preset(s) to native ids", changed)
+    _converted["done"] = True
 
 
 def _save():
@@ -54,6 +123,7 @@ def reset_cache():
     global _timers, _presets
     with _lock:
         _timers = _presets = None
+        _converted.update(done=False, at=None)
 
 
 def clean_name(name, fallback="Timer"):
@@ -62,7 +132,7 @@ def clean_name(name, fallback="Timer"):
 
 
 def clean_speakers(value):
-    """Speaker entity ids for one timer, or ``None`` to use the app setting.
+    """Speaker ids (native or Home Assistant) for one timer, or ``None`` to use the app setting.
 
     An empty list means screens only.
     """
@@ -72,7 +142,7 @@ def clean_speakers(value):
         raise ValueError("Pick speakers from the list.")
     out = []
     for s in value:
-        if isinstance(s, str) and s.startswith("media_player.") and len(s) <= 100 and s not in out:
+        if isinstance(s, str) and _SPEAKER_ID.match(s) and len(s) <= 100 and s not in out:
             out.append(s)
     return out[:MAX_SPEAKERS]
 
