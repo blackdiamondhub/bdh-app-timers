@@ -1,6 +1,6 @@
 """Background ticker: rings timers when they run out.
 
-On expiry it pushes a hub alert (chime + "<name> has expired" on every
+On expiry it pushes a hub alert (chime + "The <name> timer has expired" on every
 screen), plays it once more ``REPEAT_S`` later, and optionally announces it on
 house speakers. ``RING_S`` after expiry the timer settles to "done".
 """
@@ -69,7 +69,13 @@ def volume():
 
 
 def message(t):
-    return f"{t['name']} has expired"
+    """"The Pasta timer has expired"; no doubled "timer"/"The" ("Egg timer", "The roast")."""
+    name = t["name"]
+    if not name.lower().endswith("timer"):
+        name += " timer"
+    if not name.lower().startswith("the "):
+        name = "The " + name
+    return f"{name} has expired"
 
 
 def alert_key(timer_id):
