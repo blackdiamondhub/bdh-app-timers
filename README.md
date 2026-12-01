@@ -41,7 +41,7 @@ runtime, builds the app's image and smoke-tests it the way the supervisor runs i
 ## Assistant tools
 
 The hub's assistant (voice/chat, bdh-sdk 0.46+ `tools` / `run_tool`) can use the timers the way
-the page can. Every tool is offered in every mode (guest, dashboard and owner), since guests use
+the page can. Every tool is offered to both roles (guest and admin), since guests use
 the timers too. Tools that change a timer take an optional `timer` name: free text, not an enum,
 because timers come and go faster than the hub caches the tool list. Names match loosely on both
 sides (case, extra spaces, a leading "the" and a trailing "timer"/"alarm", so "pasta" finds
