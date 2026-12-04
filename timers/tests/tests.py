@@ -233,11 +233,11 @@ class HoldTests(Fresh, TestCase):
         worker.sync_hold(T0 + 20)
         self.assertEqual(self.held_until(), T0 + 310 + store.RING_S + worker.HOLD_MARGIN_S)
 
-        store.tick(T0 + 311)  # ringing: still held, same end
-        worker.sync_hold(T0 + 311)
+        store.tick(T0 + 310)  # ringing on time: still held, same end
+        worker.sync_hold(T0 + 310)
         self.assertEqual(self.hold.call_count, 2)
-        store.tick(T0 + 311 + store.RING_S)  # done
-        worker.sync_hold(T0 + 311 + store.RING_S)
+        store.tick(T0 + 310 + store.RING_S)  # done
+        worker.sync_hold(T0 + 310 + store.RING_S)
         self.assertEqual(self.release.call_count, 3)
 
     def test_long_timer_is_renewed_before_the_hub_limit(self):
