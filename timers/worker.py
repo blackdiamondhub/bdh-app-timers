@@ -3,14 +3,19 @@
 On expiry it pushes a hub alert (chime + "The <name> timer has expired" on every
 screen), plays it once more ``REPEAT_S`` later, and optionally announces it on
 house speakers. ``RING_S`` after expiry the timer settles to "done".
+
+The app is ``on_demand``: while any timer runs or rings, the ticker holds the
+app awake (one ``lifecycle`` hold until the last one is done ringing) so the
+hub doesn't stop it mid-countdown. With nothing running it sleeps as usual.
 """
+import datetime as dt
 import logging
 import os
 import sys
 import threading
 import time
 
-from bdh_sdk import alerts
+from bdh_sdk import alerts, lifecycle
 from bdh_sdk.settings import app_setting
 
 from . import store
@@ -123,6 +128,42 @@ def handle(events, now=None):
             log.exception("timers: %s for %s failed", event, t.get("id"))
 
 
+HOLD_KEY = "timers"
+HOLD_MARGIN_S = 60  # stay up a little past the last ring
+HOLD_MAX_S = 23 * 3600  # the hub takes holds up to 24 h ahead; longer ones are renewed
+HOLD_RENEW_S = 3600
+
+_UNKNOWN = object()
+_held = {"target": _UNKNOWN, "until": None}  # what the hub was last told
+
+
+def sync_hold(now=None):
+    """Tell the hub how long to keep the app up; only calls it when that changes."""
+    now = time.time() if now is None else now
+    need = store.awake_until(now)
+    target = None if need is None else need + HOLD_MARGIN_S
+    if target == _held["target"] and (target is None or _held["until"] >= target
+                                      or _held["until"] - now > HOLD_RENEW_S):
+        return
+    try:
+        if target is None:
+            lifecycle.release(HOLD_KEY)
+            until = None
+        else:
+            until = min(target, now + HOLD_MAX_S)
+            running = sum(1 for t in store.timers() if t["state"] in (store.RUN, store.RING))
+            lifecycle.hold(HOLD_KEY, dt.datetime.fromtimestamp(until, dt.timezone.utc),
+                           f"{running} timer{'s' if running != 1 else ''} running")
+    except Exception:
+        log.warning("timers: couldn't update the keep-awake hold", exc_info=True)
+        return
+    _held.update(target=target, until=until)
+
+
+def reset_hold():
+    _held.update(target=_UNKNOWN, until=None)
+
+
 def poke():
     """Wake the ticker after a change so a new deadline is picked up."""
     _wake.set()
@@ -132,6 +173,7 @@ def _run():
     while True:
         try:
             handle(store.tick())
+            sync_hold()
             wait = store.next_wake()
         except Exception:
             log.exception("timers: tick failed")

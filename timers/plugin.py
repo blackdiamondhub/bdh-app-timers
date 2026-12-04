@@ -1,6 +1,6 @@
 from bdh_sdk import PluginSpec, Setting, Tile
 from bdh_sdk.alerts import CHIMES
-from bdh_sdk.plugins import CHOICE, INT, LIFECYCLE_ALWAYS, MULTI, NETWORK_NONE
+from bdh_sdk.plugins import CHOICE, INT, MULTI, NETWORK_NONE
 
 CHIME_CHOICES = (("none", "No chime"),) + tuple(
     (c, c.replace("-", " ").capitalize()) for c in CHIMES)
@@ -34,7 +34,6 @@ spec = PluginSpec(
     permissions=("alerts", "speakers"),
     # Everything goes through the broker; the page's icons load in the browser.
     network=NETWORK_NONE,
-    # The ticker has to run to ring timers on time.
-    lifecycle=LIFECYCLE_ALWAYS,
+    # on_demand (the default): the ticker holds the app awake while a timer runs or rings.
     memory_mb=96,
 )

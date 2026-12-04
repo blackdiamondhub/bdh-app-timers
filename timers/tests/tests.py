@@ -203,13 +203,69 @@ class WorkerTests(Fresh, TestCase):
             self.assertFalse(worker.should_start(["/usr/bin/daphne"]))
 
 
+class HoldTests(Fresh, TestCase):
+    """While a timer runs or rings the app holds itself awake; otherwise it may sleep."""
+
+    def setUp(self):
+        super().setUp()
+        worker.reset_hold()
+        self.addCleanup(worker.reset_hold)
+        self.hold = patch("timers.worker.lifecycle.hold").start()
+        self.release = patch("timers.worker.lifecycle.release").start()
+
+    def held_until(self):
+        return self.hold.call_args.args[1].timestamp()
+
+    def test_hold_follows_running_and_ringing_timers(self):
+        worker.sync_hold(T0)
+        self.release.assert_called_once_with("timers")  # nothing running: let it sleep
+        t = store.create("Eggs", seconds=300, now=T0)
+        worker.sync_hold(T0)
+        self.assertEqual(self.held_until(), T0 + 300 + store.RING_S + worker.HOLD_MARGIN_S)
+        self.assertEqual(self.hold.call_args.args[2], "1 timer running")
+        worker.sync_hold(T0 + 5)
+        self.assertEqual(self.hold.call_count, 1)  # unchanged: no call
+
+        store.action(t["id"], "pause", now=T0 + 10)  # a paused timer doesn't keep it up
+        worker.sync_hold(T0 + 10)
+        self.assertEqual(self.release.call_count, 2)
+        store.action(t["id"], "resume", now=T0 + 20)
+        worker.sync_hold(T0 + 20)
+        self.assertEqual(self.held_until(), T0 + 310 + store.RING_S + worker.HOLD_MARGIN_S)
+
+        store.tick(T0 + 310)  # ringing on time: still held, same end
+        worker.sync_hold(T0 + 310)
+        self.assertEqual(self.hold.call_count, 2)
+        store.tick(T0 + 310 + store.RING_S)  # done
+        worker.sync_hold(T0 + 310 + store.RING_S)
+        self.assertEqual(self.release.call_count, 3)
+
+    def test_long_timer_is_renewed_before_the_hub_limit(self):
+        store.create("Ham", seconds=store.MAX_SECONDS, now=T0)
+        worker.sync_hold(T0)
+        self.assertEqual(self.held_until(), T0 + worker.HOLD_MAX_S)
+        worker.sync_hold(T0 + worker.HOLD_MAX_S - worker.HOLD_RENEW_S - 1)
+        self.assertEqual(self.hold.call_count, 1)
+        worker.sync_hold(T0 + worker.HOLD_MAX_S - worker.HOLD_RENEW_S + 1)
+        self.assertEqual(self.held_until(), T0 + store.MAX_SECONDS + store.RING_S + worker.HOLD_MARGIN_S)
+
+    def test_failed_call_is_retried(self):
+        store.create("Eggs", seconds=60, now=T0)
+        self.hold.side_effect = [RuntimeError("hub busy"), None]
+        worker.sync_hold(T0)
+        worker.sync_hold(T0 + 1)
+        self.assertEqual(self.hold.call_count, 2)
+        worker.sync_hold(T0 + 2)
+        self.assertEqual(self.hold.call_count, 2)
+
+
 class ManifestTests(SimpleTestCase):
     def test_hub_api_2_manifest(self):
         from timers.plugin import spec
         m = spec.manifest()
         self.assertEqual(m["api_version"], 2)
         self.assertEqual(m["permissions"], ["alerts", "speakers"])
-        self.assertEqual((m["network"], m["lifecycle"], m["memory_mb"]), ("none", "always", 96))
+        self.assertEqual((m["network"], m["lifecycle"], m["memory_mb"]), ("none", "on_demand", 96))
 
 
 class BrokerTests(TestCase):
@@ -221,7 +277,7 @@ class BrokerTests(TestCase):
 
         store.reset_cache()
         self.addCleanup(store.reset_cache)
-        self.broker = FakeBroker(grants=("settings.get", "state.*", "alerts.*", "speakers.*"),
+        self.broker = FakeBroker(grants=("settings.get", "state.*", "alerts.*", "speakers.*", "lifecycle.*"),
                                  install=True, app_id="timers")
         self.broker.start()
         self.addCleanup(self.broker.stop)
@@ -247,6 +303,17 @@ class BrokerTests(TestCase):
         (spoken,) = self.broker.ops("speakers.announce")
         self.assertEqual((spoken["message"], spoken["speakers"], spoken["volume"]),
                          ("The Eggs timer has expired", ["media_player.kitchen"], 30))
+
+    def test_running_timer_holds_the_app_awake(self):
+        worker.reset_hold()
+        self.addCleanup(worker.reset_hold)
+        t = store.create("Eggs", seconds=60, now=T0)
+        worker.sync_hold(T0)
+        held = self.broker.holds["timers"]
+        self.assertEqual(held["until"].timestamp(), T0 + 60 + store.RING_S + worker.HOLD_MARGIN_S)
+        store.action(t["id"], "remove")
+        worker.sync_hold(T0 + 1)
+        self.assertEqual(self.broker.holds, {})
 
     ROWS = [
         {"id": "sonos:RINCON_K", "legacy_id": "media_player.kitchen", "name": "Kitchen", "kind": "sonos",

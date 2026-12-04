@@ -28,7 +28,8 @@ Screens stay silent during the hub's night window; speaker announcements still p
 
 Since 2.0.0 the app runs in its own container: permissions `alerts` (the pop-up on every screen)
 and `speakers` (announcements), `network: none` (everything goes through the broker),
-`lifecycle: always` (the ticker must run to ring timers on time), `memory_mb: 96`. Timers and
+`lifecycle: on_demand` (while a timer runs or rings the app holds itself awake through
+`bdh_sdk.lifecycle`; otherwise it sleeps after the hub's idle time), `memory_mb: 96`. Timers and
 presets stay in the hub's state store, so moving between in-process and container needs no
 migration. Without the `speakers` grant timers still ring on the screens.
 
