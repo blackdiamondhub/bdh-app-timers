@@ -365,6 +365,22 @@ def next_wake(now=None):
     return max(0.05, min(waits)) if waits else None
 
 
+def awake_until(now=None):
+    """When the ticker is next free: the last running timer's end plus its ringing, or None.
+
+    Paused and finished timers need nothing from the ticker.
+    """
+    ends = []
+    with _lock:
+        _load()
+        for t in _timers:
+            if t["state"] == RUN:
+                ends.append(t["end"] + RING_S)
+            elif t["state"] == RING:
+                ends.append(t["rang"] + RING_S)
+    return max(ends) if ends else None
+
+
 def snapshot(t, now=None):
     """The JSON a screen needs to draw ``t``."""
     now = time.time() if now is None else now
